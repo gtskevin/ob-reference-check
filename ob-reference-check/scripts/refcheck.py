@@ -12,7 +12,7 @@ ob-reference-check — 论文参考文献系统检查（机械层）
     1. 解析 Word / PDF / Markdown 三种格式
     2. 提取参考文献列表条目 + 正文引用标记
     3. OpenAlex / Crossref / Semantic Scholar 检索初筛 + 元数据比对（带全局缓存）
-       检索全部失败时若条目带 DOI，用 Crossref DOI 直查兜底
+       有 DOI 时先直查 Crossref，身份冲突或未命中则独立检索标题
     4. 机械检查: 双向对应 / 重复条目 / 时间线异常 / preprint 版本
        + 列表内交叉检测（DOI 互换错挂 / 同作者排序 / 标题残留编号）
     5. A/B/C 分诊初筛（承重引用 / 顺带提及 / 引用堆砌）
@@ -47,7 +47,7 @@ CACHE_DIR = os.path.expanduser("~/.reference_check/cache")
 USER_AGENT = "ob-reference-check/1.0 (mailto:ob-refcheck@example.com)"
 
 # 语义化版本（发布到 GitHub 后供更新检查比对；详见 SKILL.md 分发说明）
-__version__ = "1.4.0"
+__version__ = "1.5.0"
 
 # ---------------------------------------------------------------------------
 # 1. 文档解析（三格式 → 段落列表，每段带 heading 信息）
@@ -285,8 +285,9 @@ def parse_entry(raw, idx):
 
 PAREN_CITE = re.compile(r"[(（]([^()（）]*?\d{4}[^()（）]*?)[)）]")
 NARR_CITE = re.compile(
-    r"([A-ZÀ-ÿ][\w'’\-]+(?:\s+(?:et al\.?|&|and)\s+[A-ZÀ-ÿ][\w'’\-]+|\s+et al\.?)*)"
-    r"\s*[(（]\s*(\d{4}[a-z]?)")
+    r"(?<![A-Za-zÀ-ÿ])([A-ZÀ-ÖØ-Þ][\w'’\-]+(?:\s+(?:&|and)\s+[A-ZÀ-ÖØ-Þ][\w'’\-]+)*"
+    r"(?:\s+et al\.?(?:['’]s)?)?)"
+    r"\s*[(（]\s*(\d{4}[a-z]?(?:\s*[,，]\s*\d{4}[a-z]?)*)(?=\s*[,，)）])")
 CITE_SPLIT = re.compile(r"[;；]")
 # 括号内单条引用: "Author, 2020" / "Author & B, 2020" / "Author et al., 2020, 2021"
 INNER_CITE = re.compile(r"^(.*?),?\s*((?:\d{4}[a-z]?(?:\s*,\s*\d{4}[a-z]?)*))$")
@@ -312,6 +313,8 @@ def extract_citations(body_paragraphs):
         text = p["text"]
         for sent in split_sentences(text):
             found = []
+            original = sent
+            sent = sent.replace('，', ',')
             for m in PAREN_CITE.finditer(sent):
                 inner = m.group(1)
                 parts = CITE_SPLIT.split(inner)
@@ -329,21 +332,27 @@ def extract_citations(body_paragraphs):
                     author_part, year_part = im.group(1).strip(), im.group(2)
                     years = re.findall(r"\d{4}[a-z]?", year_part)
                     surnames = _surnames_from_inline(author_part)
-                    if not surnames:
+                    if not surnames or author_part in {"Version", "Study", "Figure", "Table", "Year"}:
                         # Do not treat standalone years or registration IDs
                         # (e.g., AsPredicted #237396) as author-year citations.
                         continue
                     for y in years:
                         found.append({"authors": surnames, "year": y,
-                                      "raw": part, "narrative": False,
+                                      "raw": part, "narrative": False, "offset": m.start(),
+                                      "abbreviated": bool(re.search(r"\bet al\b|等", author_part)),
                                       "group_size": len(parts)})
             for m in NARR_CITE.finditer(sent):
-                surnames = _surnames_from_inline(m.group(1))
-                found.append({"authors": surnames, "year": m.group(2),
-                              "raw": f"{m.group(1)} ({m.group(2)})", "narrative": True,
-                              "group_size": 1})
-            for c in found:
-                c["sentence"] = sent
+                names = m.group(1)
+                surnames = _surnames_from_inline(names)
+                if not surnames or names in {"Study", "Version", "Table", "Figure", "Year", "Model", "Sample"}:
+                    continue
+                years = re.findall(r"\d{4}[a-z]?", m.group(2))
+                for year in years:
+                    found.append(dict(authors=surnames, year=year, offset=m.start(),
+                                      raw=f"{names} ({m.group(2)})", narrative=True,
+                                      abbreviated=bool(re.search(r"\bet al\b|等", names)), group_size=len(years)))
+            for c in sorted(found, key=lambda item: item['offset']):
+                c["sentence"] = original
                 c["section"] = section
                 c["locator"] = p.get("locator") or f"正文段落 {paragraph_index}"
                 citations.append(c)
@@ -361,12 +370,12 @@ def extract_citations(body_paragraphs):
 
 def _surnames_from_inline(s):
     """'Bakker & Demerouti' / 'Bakker et al.' / 'Bakker, Demerouti, & Xie' → 姓氏列表"""
-    s = re.sub(r"\bet al\.?", "", s)
+    s = re.sub(r"\bet al\.?(?:[’']s)?", "", s)
     # 注意: & 不是单词字符，不能用 \b&\b 匹配
     s = re.sub(r"\s*&\s*|;|,", ",", s)
     s = re.sub(r"\s+and\s+", ",", s, flags=re.IGNORECASE)
     # 只去掉开头的引导词（see Smith, 2020），避免把作者 "See" 误杀
-    s = re.sub(r"^(?:see|e\.g\.,?|cf\.?)\s*,?\s*", "", s.strip(), flags=re.IGNORECASE)
+    s = re.sub(r"^(?:see(?=\s)|e\.g\.|cf\.)\s*,?\s*", "", s.strip(), flags=re.IGNORECASE)
     names = []
     for part in s.split(","):
         part = re.sub(r"[’']s$", "", part.strip(" ."), flags=re.IGNORECASE)
@@ -417,6 +426,8 @@ class Verifier:
 
     # -- HTTP --
     def _get(self, url, headers=None):
+        if self.offline:
+            raise RuntimeError("离线模式禁止联网")
         last_err = None
         for attempt in range(4):
             try:
@@ -467,13 +478,13 @@ class Verifier:
         # 缓存文献记录，不复用相对于旧稿的字段差异。身份变化重新检索。
         identity = {"title": title.casefold(), "doi": (entry.get("doi") or "").lower(),
                     "authors": entry.get("authors")}
-        key = "v6:" + json.dumps(identity, ensure_ascii=False, sort_keys=True)
+        key = "v7:" + json.dumps(identity, ensure_ascii=False, sort_keys=True)
         cached = self._cache_get(key)
         if cached and (self.offline or not self._stale(cached)):
             self.stats["cache_hit"] += 1
             result = dict(cached["data"])
             if result.get("status") == "found" and result.get("record"):
-                result = self._found_result(entry, result["record"])
+                result.update(self._found_result(entry, result["record"], result.get("doi_status")))
             result.setdefault("mismatches", [])
             result.setdefault("links", self._search_links(entry))
             if self._stale(cached):
@@ -497,17 +508,33 @@ class Verifier:
                    - datetime.date.fromisoformat(cached["cached_at"])).days
         except (KeyError, ValueError, TypeError):
             return True
-        ttl = 180 if cached.get("data", {}).get("status") == "found" else 1
-        return age > ttl
+        data = cached.get("data") or {}
+        ttl = 7 if data.get("status") == "found" and data.get("doi_status") != "unverified" else 0
+        return age < 0 or age > ttl
 
-    def _found_result(self, entry, rec):
+    def _found_result(self, entry, rec, doi_status=None):
         mismatches = _compare_metadata(entry, rec)
-        return {"status": "found", "confidence": "medium" if mismatches else "high",
+        doi_status = doi_status or ("unverified" if entry.get("doi") else "not_supplied")
+        if doi_status in ("unverified", "conflict") and not any(m["field"] == "doi" for m in mismatches):
+            mismatches.append(dict(field="doi", paper=entry.get("doi"), database=rec.get("doi"),
+                                   reason=doi_status))
+        return {"status": "found", "doi_status": doi_status, "confidence": "medium" if mismatches else "high",
                 "source": rec.get("_source"), "record": rec,
                 "mismatches": mismatches, "links": self._record_links(rec, entry),
                 "abstract": rec.get("abstract")}
 
     def _verify_online(self, entry, title):
+        doi = entry.get("doi")
+        direct = self._crossref_doi_lookup(doi) if doi else None
+        conflict = False
+        if direct:
+            left = (title or "").strip().casefold()
+            right = (direct.get("title") or "").strip().casefold()
+            conflict = (not left or not right or (direct.get("doi") or "").casefold() != doi.casefold()
+                        or (left not in right and right not in left
+                            and difflib.SequenceMatcher(None, left, right).ratio() < 0.6))
+            if not conflict:
+                return self._found_result(entry, direct, "verified")
         if not title or len(title) < 8:
             return self._unverified(entry, "标题解析失败，无法检索")
         # 轮换首选源（大论文上百条文献时把额度摊到三家），熔断的源返回 None 自动跳过
@@ -520,28 +547,11 @@ class Verifier:
             if rec is not None:
                 break
         if rec is None:
-            # DOI 直查兜底（C6①）: 检索噪音/解析问题不应把带有效 DOI 的条目
-            # 判为未匹配。若 DOI 查到的标题与论文标题对不上，说明 DOI 指向
-            # 另一篇文献（疑似错挂），保留 not_found 但附明确线索。
-            if entry.get("doi"):
-                rec = self._crossref_doi_lookup(entry["doi"])
-                if rec is not None:
-                    t = (rec.get("title") or "").lower()
-                    tl = title.lower()
-                    # 数据库标题常是短版（无副标题）或长版（含副标题），
-                    # 纯比例打分会把同一篇文献判成两篇（R7 教训:
-                    # "Looking Out From the Top" vs 全标题 ratio≈0.45）。
-                    # 比例 + 双向 containment 任一命中即视为同一篇。
-                    same = (difflib.SequenceMatcher(None, tl, t).ratio() >= 0.6
-                            or t in tl or tl in t)
-                    if not same:
-                        return {"status": "not_found", "confidence": "low",
-                                "source": "crossref-doi", "record": rec,
-                                "mismatches": [], "links": self._search_links(entry),
-                                "abstract": None,
-                                "note": "论文所写 DOI 指向另一篇文献（标题不符），"
-                                        "疑似 DOI 错挂；必须人工复核"}
-        if rec is None:
+            if conflict:
+                return dict(status="not_found", confidence="low", source="crossref-doi",
+                            record=direct, doi_status="conflict", mismatches=[],
+                            links=self._search_links(entry), abstract=None,
+                            note="DOI 直查与稿件题名或标识符冲突，疑似错挂，须人工复核")
             # 公共索引的覆盖、检索限流和条目解析都会造成漏检；自动未匹配不是
             # “文献不存在”的证据，必须由 Skill 层二次复核后才能形成最终结论。
             return {"status": "not_found", "confidence": "low",
@@ -549,7 +559,10 @@ class Verifier:
                     "mismatches": [], "links": self._search_links(entry),
                     "abstract": None,
                     "note": "自动检索未匹配，必须人工复核；不能据此断言为编造或真实缺失"}
-        return self._found_result(entry, rec)
+        result = self._found_result(entry, rec, "conflict" if conflict else None)
+        if conflict:
+            result["doi_record"] = direct
+        return result
 
     def _search_openalex(self, title, entry):
         if self._openalex_dead:
@@ -932,12 +945,20 @@ def check_correspondence(entries, citations):
         if not candidates and year.isdigit():
             candidates = [e for e in entries if entry_key(e)[0] == first
                           and str(e.get("year")) == year]
-        if len(candidates) > 1 and len(c.get("authors", [])) > 1:
-            authors = [_author_key(a) for a in c["authors"]]
-            narrowed = [e for e in candidates if [_author_key(a) for a in e.get("authors", [])] == authors]
-            if narrowed:
-                candidates = narrowed
-        if len(candidates) == 1:
+        names = [_author_key(a) for a in c.get("authors", [])]
+        def compatible(entry):
+            listed = [_author_key(a) for a in entry.get("authors") or []]
+            if c.get("abbreviated"):
+                return len(listed) > len(names) and len(listed) >= 3 and listed[:len(names)] == names
+            return listed == names
+
+        matches = [e for e in candidates if compatible(e) and entry_key(e)[1] == year]
+        if matches:
+            candidates = matches
+        c.pop("match_note", None)
+        if candidates and not matches:
+            c["match_note"] = "作者序列、缩写或年份后缀不一致，须回看原文"
+        if len(matches) == 1:
             c["ref_ids"] = [candidates[0]["id"]]
             cited_ids.update(c["ref_ids"])
         elif candidates:
@@ -1708,6 +1729,24 @@ def _required_dispositions(data, check):
     return {eid for issue in issues for eid in issue.get('ids', [issue.get('id')]) if eid}
 
 
+def _specific(text):
+    """Reject empty or purely formulaic attestations."""
+    return isinstance(text, str) and bool(text.strip()) and not re.fullmatch(
+        r"(已检查|已核查|已复核|已确认|支持|通过|无误|无问题|ok|done|checked|reviewed|yes|n/?a|todo|待填)[。.!！\s]*",
+        text.strip(), re.I)
+
+
+def _source_url(url):
+    if not isinstance(url, str) or re.search(r"\s", url):
+        return False
+    try:
+        parts = urllib.parse.urlsplit(url)
+        return bool(parts.scheme in ("https", "http") and parts.hostname
+                    and not parts.hostname.lower().startswith("scholar.google."))
+    except ValueError:
+        return False
+
+
 def _validate_checks(data, verdicts, checks):
     if not isinstance(checks, dict):
         sys.exit('[错误] checks 必须是对象')
@@ -1723,7 +1762,7 @@ def _validate_checks(data, verdicts, checks):
             errors.append(f'{check}: 无效状态')
         if type(reviewed) is not int or not 0 <= reviewed <= total:
             errors.append(f'{check}: reviewed 须在 0..{total} 之间')
-        if status in ('completed', 'partial', 'blocked') and not state.get('note'):
+        if status in ('completed', 'partial', 'blocked') and not _specific(state.get('note')):
             errors.append(f'{check}: 必须记录检查依据或限制 note')
         if status == 'not_run' and reviewed != 0:
             errors.append(f'{check}: 未检查时 reviewed 必须为 0')
@@ -1772,6 +1811,8 @@ def _validate_verdicts(entries, verification, verdicts,
             errors.append(f"{vid}: 同一检查维度重复结论")
         unique.add(key)
         seen_checks.add((vid, check))
+        if _is_cid(vid) and category not in ("appropriateness", "correspondence"):
+            errors.append(f"{vid}: C 编号只用于对应或恰当性")
         if category == "appropriateness":
             if not _is_cid(vid):
                 errors.append(f"{vid}: 恰当性结论必须绑定 C 编号")
@@ -1780,7 +1821,13 @@ def _validate_verdicts(entries, verification, verdicts,
             citation = _citation_by_cid(citations, vid) if _is_cid(vid) else None
             if citation and citation.get("ref_ids") and v.get("ref_id") not in citation["ref_ids"]:
                 errors.append(f"{vid}: ref_id 与本次引用对应关系不一致，先修正对应记录")
-            if not v.get("evidence"):
+            if citation and "ref_ids" in citation and not citation["ref_ids"]:
+                if v.get("final_status") != "info" or v.get("ref_id"):
+                    errors.append(f"{vid}: 对应关系未确定，只能记录不带 ref_id 的 info")
+            if v.get("final_status") in ("warn", "ok") and v.get("evidence_level") == "full_text":
+                if not (_source_url(v.get("source_url")) or _specific(v.get("source_file"))) or not _specific(v.get("source_locator")):
+                    errors.append(f"{vid}: 全文结论需要来源 URL 或文件名，以及具体页码或章节")
+            if not _specific(v.get("evidence")):
                 errors.append(f"{vid}: 恰当性结论必须有证据，即使为 ok")
             if v.get("final_status") == "ok" and v.get("evidence_level") not in ("abstract", "full_text"):
                 errors.append(f"{vid}: 支撑结论须注明 evidence_level=abstract/full_text")
@@ -1799,7 +1846,7 @@ def _validate_verdicts(entries, verification, verdicts,
                               f"当前 {v.get('final_status')!r}")
             if v.get("final_status") in ("warn", "info"):
                 for k in ("verdict", "evidence", "action"):
-                    if not v.get(k):
+                    if not _specific(v.get(k)):
                         errors.append(f"{vid}: {k} 为必填"
                                       f"（warn/info 结论必须带证据与行动项）")
             continue
@@ -1811,7 +1858,7 @@ def _validate_verdicts(entries, verification, verdicts,
                           f"当前 {v.get('final_status')!r}")
         if v.get("final_status") in ("warn", "info"):
             for k in ("verdict", "evidence", "action"):
-                if not v.get(k):
+                if not _specific(v.get(k)):
                     errors.append(f"{vid}: {k} 为必填"
                                   f"（warn/info 结论必须带证据与行动项）")
     for e in entries:
@@ -1823,6 +1870,10 @@ def _validate_verdicts(entries, verification, verdicts,
         if r.get("mismatches") or e.get("parse_ok") is False:
             required.append("metadata")
         for check in required:
+            for v in verdicts:
+                if (v.get("id") == eid and verdict_check(v) == check and v.get("final_status") == "ok"
+                        and not any(_specific(v.get(k)) for k in ("note", "evidence"))):
+                    errors.append(f"{eid}: 排除异常需记录具体依据")
             # Legacy bibliography verdicts can resolve an existence alarm only
             # when they do not explicitly claim to be a different check.
             legacy = check == "existence" and any(
@@ -1951,7 +2002,9 @@ def build_final_report(data, verdicts, checks=None):
                f'<td>{badge}</td><td>{links}</td></tr>')
         (rows_problem if eid in problem_ids else rows_ok).append(row)
 
-    n_a = sum(1 for c in citations if c.get("triage") == "A")
+    reviewed_ids = {v["id"] for v in verdicts if verdict_check(v) == "appropriateness"}
+    n_a = sum(c.get("triage") == "A" and f"C{i}" not in reviewed_ids
+              for i, c in enumerate(citations, 1))
     n_confirmed = sum(1 for v in vmap.values() if not _is_cid(v["id"]) and v["final_status"] == "ok")
     caps = data.get("summary_stats", {}).get("source_capabilities", {})
 
@@ -2040,7 +2093,7 @@ def build_final_report(data, verdicts, checks=None):
                  + "".join(rows_ok) + '</tbody></table></details>')
     H.append('</section>')
 
-    H.append(f"""<footer>由 ob-reference-check 生成 · 自动初筛底稿，
+    H.append(f"""<footer>由 ob-reference-check 生成 · 复核报告，
 <span class="foot-warn">建议经人工复核后再交付</span>——请勿仅依赖 AI 筛查结论</footer>
 </main>
 </div>
@@ -2202,7 +2255,7 @@ def run_finalize(target, final_path=None, source_path=None):
           f"♻️ 复核结论已按 DOI 回流 {n_saved} 条")
 
 
-def run_verify_doi(target, ids):
+def run_verify_doi(target, ids, offline=False):
     """P2-2: 批量 Crossref DOI 直查，替代 Claude 逐条 WebFetch。"""
     if target.endswith(".json"):
         with open(target, encoding="utf-8") as f:
@@ -2216,7 +2269,7 @@ def run_verify_doi(target, ids):
     by_id = {e["id"]: e for e in entries}
     want = [x.strip().upper() for x in ids.split(",") if x.strip()]
     unknown = [w for w in want if w not in by_id]
-    verifier = Verifier()
+    verifier = Verifier(offline=offline)
     out = []
     for w in want:
         e = by_id.get(w)
@@ -2226,6 +2279,11 @@ def run_verify_doi(target, ids):
         if not doi:
             out.append({"id": w, "status": "no_doi"})
             print(f"{w}: 论文该条未写 DOI")
+            continue
+        if offline:
+            cached = verifier.verify(e)
+            out.append(dict(id=w, doi=doi, status="offline", cached_status=cached.get("doi_status"),
+                            stale=bool(cached.get("cache_stale"))))
             continue
         rec = verifier._crossref_doi_lookup(doi)
         if rec is None:
@@ -2315,7 +2373,7 @@ def main():
         run_finalize(args.paper, args.final, args.source)
         return
     if args.verify_doi:
-        run_verify_doi(args.paper, args.verify_doi)
+        run_verify_doi(args.paper, args.verify_doi, args.offline)
         return
 
     print(f"[1/5] 解析文档: {args.paper}")

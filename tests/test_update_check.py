@@ -159,11 +159,11 @@ class UpdateTransportTest(unittest.TestCase):
         root=Path(__file__).parents[1]/'ob-reference-check'
         spec=importlib.util.spec_from_file_location('notify_rc',root/'scripts/refcheck.py')
         rc=importlib.util.module_from_spec(spec);spec.loader.exec_module(rc)
-        with tempfile.TemporaryDirectory() as td, mock.patch.object(Path,'home',return_value=Path(td)), mock.patch.object(uc.urllib.request,'urlopen',return_value=self.response(b'{"version":"1.5.0"}')) as get:
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(Path,'home',return_value=Path(td)), mock.patch.object(uc.urllib.request,'urlopen',return_value=self.response(b'{"version":"99.0.0"}')) as get:
             output=io.StringIO()
             with contextlib.redirect_stdout(output):
                 rc._notify_update()
-            self.assertIn('1.4.0 → 1.5.0',output.getvalue())
+            self.assertIn(f'{rc.__version__} → 99.0.0',output.getvalue())
             self.assertEqual(get.call_count,1)
 
     def test_offline_script_startup_never_requests_update(self):
