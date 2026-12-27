@@ -47,7 +47,7 @@ CACHE_DIR = os.path.expanduser("~/.reference_check/cache")
 USER_AGENT = "ob-reference-check/1.0 (mailto:ob-refcheck@example.com)"
 
 # 语义化版本（发布到 GitHub 后供更新检查比对；详见 SKILL.md 分发说明）
-__version__ = "1.5.0"
+__version__ = "1.6.0"
 
 # ---------------------------------------------------------------------------
 # 1. 文档解析（三格式 → 段落列表，每段带 heading 信息）
@@ -69,7 +69,7 @@ def _parse_docx(path):
     import docx  # python-docx
     d = docx.Document(path)
     out = []
-    for p in d.paragraphs:
+    for index, p in enumerate(d.paragraphs, 1):
         text = p.text.strip()
         if not text:
             continue
@@ -80,18 +80,44 @@ def _parse_docx(path):
                 level = 1
             out.append({"text": text, "heading": text, "level": level})
         else:
-            out.append({"text": text, "heading": None, "level": 0})
+            out.append(dict(text=text, heading=None, level=0, locator=f"Word 段落 {index}",
+                            italics=[run.text for run in p.runs if run.italic and run.text.strip()]))
+    # Keep ancillary material separate even if it follows the reference list.
+    from zipfile import ZipFile
+    from xml.etree import ElementTree as ET
+    ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    def extra(node, where):
+        for i, para in enumerate(node.iter(ns+"p"), 1):
+            text = "".join(t.text or "" for t in para.iter(ns+"t")).strip()
+            if text:
+                out.append(dict(text=text, heading=None, level=0, extra=True, locator=f"{where} 第{i}段"))
+    with ZipFile(path) as archive:
+        root = ET.fromstring(archive.read("word/document.xml"))
+        for i, table in enumerate(root.findall("./"+ns+"body/"+ns+"tbl"), 1):
+            for j, row in enumerate(table.findall(ns+"tr"), 1):
+                for k, cell in enumerate(row.findall(ns+"tc"), 1):
+                    extra(cell, f"Word 表{i} 第{j}行第{k}列")
+        for kind, label in (("footnote", "脚注"), ("endnote", "尾注")):
+            name = "word/" + kind + "s.xml"
+            if name in archive.namelist():
+                for note in ET.fromstring(archive.read(name)).findall(ns+kind):
+                    if note.get(ns+"type", "normal") == "normal":
+                        extra(note, label + note.get(ns+"id", "?"))
     return out
 
 
 def _parse_pdf(path):
-    import fitz  # PyMuPDF
+    try:
+        import pymupdf as fitz
+    except ImportError:
+        import fitz
     doc = fitz.open(path)
     if not any(page.get_text().strip() for page in doc):
         sys.exit("[错误] PDF 无文字层（疑似扫描版）。请先用 OCR 处理，"
                  "或导出为文字版 PDF —— 脚本不会在无文字时假装检查过。")
     paragraphs = []
     for page in doc:
+        start = len(paragraphs)
         for block in page.get_text("blocks"):
             text = block[4].strip()
             if not text:
@@ -113,6 +139,12 @@ def _parse_pdf(path):
                     buf.append(ln)
             if buf:
                 paragraphs.append({"text": " ".join(buf), "heading": None, "level": 0})
+        for j, item in enumerate(paragraphs[start:], 1):
+            item["locator"] = f"PDF 第{page.number+1}页 文本块{j}"
+            item["text"] = re.sub(r"(?<=[,（(])\s*([12])\s+(\d{3}[a-z]?)(?=\s*[,;）)])",
+                                  r" \1\2", item["text"])
+            item["text"] = re.sub(r"(?i)(doi\.org/10)\s+\.", r"\1.", item["text"])
+    doc.close()
     return paragraphs
 
 
@@ -141,10 +173,27 @@ REF_HEADINGS = re.compile(
     re.IGNORECASE)
 
 
+POST_REFS = re.compile(r"^(?:(?:Table|Figure)\s+\d+\b|(?:Appendix|Appendices|Supplementary Material)\b|附录|[图表]\s*\d+)", re.I)
+
+
+def body_paragraphs(paragraphs, idx):
+    """Preserve appendix/caption citations without ingesting references as prose."""
+    body = list(paragraphs[:idx])
+    post = False
+    for p in paragraphs[idx+1:]:
+        if not p.get("extra") and POST_REFS.match(p["text"]):
+            post = True
+        if post or p.get("extra"):
+            body.append(p)
+    return body
+
+
 def split_references(paragraphs):
     """定位 References 标题，返回 (条目列表, 标题所在段索引)。"""
     ref_para_idx = None
     for i, p in enumerate(paragraphs):
+        if p.get("extra"):
+            continue
         if p["heading"] and REF_HEADINGS.match(p["heading"].strip()):
             ref_para_idx = i
             break
@@ -158,10 +207,12 @@ def split_references(paragraphs):
     entries = []
     current = []
     for p in tail:
+        if p.get("extra"):
+            continue
         t = p["text"]
         # In some DOCX manuscripts, tables and figures follow the reference
         # list in the same document.  They are not reference entries.
-        if re.match(r"^(?:Table|Figure)\s+\d+\b", t, re.IGNORECASE):
+        if POST_REFS.match(t):
             break
         # 新条目开头: 大写字母开头 + 含 4 位年份（author-year style 通用特征）
         if _looks_like_entry_start(t) and current:
@@ -174,7 +225,7 @@ def split_references(paragraphs):
     return entries, ref_para_idx
 
 
-_AUTHOR_START = re.compile(r"^[A-Za-zÀ-ÿ一-鿿][\w'’\-,. &]+")
+_AUTHOR_START = re.compile(r"^(?:\[\d+\]\s*)?[A-Za-zÀ-ÿ一-鿿][\w'’\-,. &]+")
 
 
 def _looks_like_entry_start(t):
@@ -198,6 +249,10 @@ def parse_entry(raw, idx):
     if m:
         e["doi"] = m.group(1).rstrip(".")
 
+    if re.match(r"^(?:\[\d+\]\s*)?[一-鿿]", raw):
+        raw = raw.replace("。", ". ")
+    raw = raw.translate(str.maketrans("（），；", "(),;"))
+    raw = re.sub(r"^\[\d+\]\s*", "", raw)
     # 年份: 优先 (2020) / (2020a)，其次任意 4 位年份
     ym = re.search(r"[ (.](\d{4})([a-z]?)[).,]", raw + " ")
     if ym:
@@ -218,6 +273,10 @@ def parse_entry(raw, idx):
     e["authors"] = [a.strip() for a in re.split(r",|&|;| and ", authors_str)
                     if re.search(r"[A-ZÀ-Ÿ][a-zà-ÿ]{1,}", a.strip())]
 
+    chinese = bool(re.match(r"[\u3400-\u9fff]", authors_str))
+    if chinese:
+        e["authors"] = [x for x in re.split(r"[,、;和与\s]+", authors_str.rstrip("等"))
+                        if re.fullmatch(r"[\u3400-\u9fff·]{2,12}", x)]
     # 标题/书目边界: 先剥 URL（R52 教训），再在最左侧找卷期页模式，然后
     # 回溯到它之前最后一个句末终止符（.?!）。
     # 问号既可能是标题结尾（其后是期刊名，R16: "...open? Academy of
@@ -228,7 +287,11 @@ def parse_entry(raw, idx):
     rest = rest.lstrip("). ").strip()
     rest_nourl = re.sub(r"https?://\S*", " ", rest)
 
-    vm = None
+    article = re.search(r",\s*(\d+)(?:\((\d+)\))?,\s*(?:Article\s+)?([Ee]?\d{4,})\.?\s*$", rest_nourl, re.I)
+    if article:
+        e["article_number"] = article[3]
+        e["volume"], e["issue"] = article[1], article[2]
+    vm = article
     for pat in (r"[, ]\d+\s*\(\d+\)",      # 50(4)
                 r"[, ]\d+\s*,\s*\d+\s*[-–—]",  # 28, 285-305（无期号）
                 r"[, ]\d+\s*:"):            # 28: 1-15
@@ -238,7 +301,7 @@ def parse_entry(raw, idx):
 
     if vm:
         before = rest_nourl[:vm.start()].rstrip()
-        terms = list(re.finditer(r"[.?!](?=\s+[A-ZÀ-Ÿ])|[.?!]$", before))
+        terms = list(re.finditer(r"[.?!](?=\s+[A-ZÀ-Ÿ]|\s*[\u3400-\u9fff])|[.?!]$", before))
         if terms:
             t = terms[-1]
             term_char = t.group(0)[0]  # 问句式标题保留结尾的 "?"（APA 习惯）
@@ -268,7 +331,7 @@ def parse_entry(raw, idx):
         venue_part = rest_nourl[len(e["title"]):]
         v = DOI_RE.sub("", venue_part).strip(" ,.?! ")
         e["venue"] = v if 0 < len(v) < 120 else None
-    if len(e["title"]) < 8:
+    if len(e["title"]) < (3 if chinese else 8):
         e["title"] = rest_nourl[:120]
         e["parse_ok"] = False  # 标题解析可疑，让 Claude 兜底
     pm = re.search(r"(\d+\s*[-–—]\s*\d+)", rest_nourl)
@@ -288,6 +351,10 @@ NARR_CITE = re.compile(
     r"(?<![A-Za-zÀ-ÿ])([A-ZÀ-ÖØ-Þ][\w'’\-]+(?:\s+(?:&|and)\s+[A-ZÀ-ÖØ-Þ][\w'’\-]+)*"
     r"(?:\s+et al\.?(?:['’]s)?)?)"
     r"\s*[(（]\s*(\d{4}[a-z]?(?:\s*[,，]\s*\d{4}[a-z]?)*)(?=\s*[,，)）])")
+ZH_NAME = r"[\u3400-\u9fff]{2,4}?"
+ZH_NARR = re.compile(
+    rf"(?:^|[^\u3400-\u9fff]|根据|参照|沿用|来自|借鉴|采用|依据|使用|发现|正如|参考|改编自|与)"
+    rf"({ZH_NAME}(?:[、和与]{ZH_NAME})*等?)\s*[(（]\s*(\d{{4}}[a-z]?(?:\s*,\s*\d{{4}}[a-z]?)*)(?=\s*[,）)])")
 CITE_SPLIT = re.compile(r"[;；]")
 # 括号内单条引用: "Author, 2020" / "Author & B, 2020" / "Author et al., 2020, 2021"
 INNER_CITE = re.compile(r"^(.*?),?\s*((?:\d{4}[a-z]?(?:\s*,\s*\d{4}[a-z]?)*))$")
@@ -341,7 +408,7 @@ def extract_citations(body_paragraphs):
                                       "raw": part, "narrative": False, "offset": m.start(),
                                       "abbreviated": bool(re.search(r"\bet al\b|等", author_part)),
                                       "group_size": len(parts)})
-            for m in NARR_CITE.finditer(sent):
+            for m in list(NARR_CITE.finditer(sent)) + list(ZH_NARR.finditer(sent)):
                 names = m.group(1)
                 surnames = _surnames_from_inline(names)
                 if not surnames or names in {"Study", "Version", "Table", "Figure", "Year", "Model", "Sample"}:
@@ -370,6 +437,12 @@ def extract_citations(body_paragraphs):
 
 def _surnames_from_inline(s):
     """'Bakker & Demerouti' / 'Bakker et al.' / 'Bakker, Demerouti, & Xie' → 姓氏列表"""
+    if re.search(r"[\u3400-\u9fff]", s):
+        s = re.sub(r"^(?:例如|参见|详见|比如|如)[,，\s]*", "", s.strip()).strip(",， ")
+        if re.match(r"^[\u3400-\u9fff]", s):
+            return [x for x in re.split(r"[,、和与\s]+", s.rstrip("等"))
+                    if re.fullmatch(r"[\u3400-\u9fff]{2,4}", x) and x not in
+                    {"研究", "样本", "年份", "年份为", "版本", "本文", "数据", "实验", "已有研究"}]
     s = re.sub(r"\bet al\.?(?:[’']s)?", "", s)
     # 注意: & 不是单词字符，不能用 \b&\b 匹配
     s = re.sub(r"\s*&\s*|;|,", ",", s)
@@ -535,7 +608,7 @@ class Verifier:
                             and difflib.SequenceMatcher(None, left, right).ratio() < 0.6))
             if not conflict:
                 return self._found_result(entry, direct, "verified")
-        if not title or len(title) < 8:
+        if not title or len(title) < (3 if re.search(r"[\u3400-\u9fff]", title) else 8):
             return self._unverified(entry, "标题解析失败，无法检索")
         # 轮换首选源（大论文上百条文献时把额度摊到三家），熔断的源返回 None 自动跳过
         searchers = [self._search_openalex, self._search_crossref, self._search_s2]
@@ -560,6 +633,11 @@ class Verifier:
                     "abstract": None,
                     "note": "自动检索未匹配，必须人工复核；不能据此断言为编造或真实缺失"}
         result = self._found_result(entry, rec, "conflict" if conflict else None)
+        if not doi and rec.get("doi") and not any(m["field"] in ("authors","first_author","title","year")
+                                                    for m in result["mismatches"]):
+            resolved = self._crossref_doi_lookup(rec["doi"])
+            if resolved and (resolved.get("doi") or "").casefold() == rec["doi"].casefold():
+                result["publication_record"] = resolved
         if conflict:
             result["doi_record"] = direct
         return result
@@ -570,7 +648,7 @@ class Verifier:
         q = urllib.parse.quote(title)
         url = (f"https://api.openalex.org/works?filter=title.search:{q}"
                f"&per-page=5&select=id,doi,title,display_name,publication_year,"
-               f"authorships,primary_location,biblio,type,abstract_inverted_index")
+               f"authorships,primary_location,biblio,type,abstract_inverted_index,is_retracted")
         if self.openalex_key:
             url += f"&api_key={self.openalex_key}"
         try:
@@ -603,6 +681,8 @@ class Verifier:
             src = best["primary_location"]["source"].get("display_name") or ""
         rec = {
             "_source": "openalex",
+            "notices": ([dict(direction="updated-by", type="retraction", source="openalex")]
+                        if best.get("is_retracted") else []),
             "id": best.get("id"),
             "title": best.get("display_name") or best.get("title"),
             "year": best.get("publication_year"),
@@ -658,6 +738,7 @@ class Verifier:
             "volume": best.get("volume") or None,
             "issue": best.get("issue") or None,
             "pages": best.get("page") or None,
+            "article_number": best.get("article-number"), "notices": publication_signals(best),
             "doi": best.get("DOI"),
             "type": best.get("type"),
             "similarity": round(best_score, 3),
@@ -690,6 +771,7 @@ class Verifier:
             "volume": item.get("volume") or None,
             "issue": item.get("issue") or None,
             "pages": item.get("page") or None,
+            "article_number": item.get("article-number"), "notices": publication_signals(item),
             "doi": item.get("DOI"),
             "type": item.get("type"),
             "similarity": 1.0,
@@ -769,6 +851,36 @@ class Verifier:
             q = urllib.parse.quote(rec.get("title") or "")
             links["google_scholar"] = f"https://scholar.google.com/scholar?q={q}"
         return links
+
+
+def publication_signals(item):
+    """Distinguish notices about this work from notices issued by this work."""
+    notices = []
+    for direction in ("updated-by", "update-to"):
+        for update in item.get(direction) or []:
+            if isinstance(update, dict):
+                notices.append(dict(direction=direction, type=update.get("type", "update"),
+                                    doi=update.get("DOI"), source=update.get("source")))
+    return notices
+
+
+def apa_flags(entries):
+    """Optional APA checks only. Direct formatting can be inherited from styles."""
+    flags = []
+    for e in entries:
+        hints = []
+        raw = e["raw"]
+        if e.get("doi") and "https://doi.org/" not in raw.lower():
+            hints.append("核对 DOI 是否应写成 https://doi.org/…")
+        if len(e.get("authors") or []) > 1 and "&" not in raw and not re.search("[一-鿿]", raw):
+            hints.append("检查末位作者前的 & 和超长作者名单规则")
+        if e.get("volume") and e.get("venue") and "italics" in e:
+            italic = "".join(e["italics"])
+            if e["venue"] not in italic or e["volume"] not in italic:
+                hints.append("未识别完整期刊名及卷号直接斜体，请核对继承样式")
+        if hints:
+            flags.append(dict(id=e["id"], issue="；".join(hints)))
+    return flags
 
 
 def _crossref_year(item):
@@ -912,6 +1024,10 @@ def _compare_metadata(entry, rec):
         if norm(entry["pages"]) != norm(rec["pages"]):
             out.append({"field": "pages", "paper": entry["pages"],
                         "database": rec["pages"]})
+    if entry.get("article_number"):
+        other = rec.get("article_number") or rec.get("pages")
+        if str(other or "").casefold() != entry["article_number"].casefold():
+            out.append(dict(field="article_number", paper=entry["article_number"], database=other))
     if entry.get("doi") and rec.get("doi"):
         if entry["doi"].lower().rstrip(".") != rec["doi"].lower().rstrip("."):
             out.append({"field": "doi", "paper": entry["doi"], "database": rec["doi"]})
@@ -1650,6 +1766,7 @@ def save_verdict_store(store):
 
 
 CHECK_TITLES = {
+    'integrity': '撤稿、更正与关注声明',
     'existence': '文献存在性核验', 'metadata': '书目元数据逐项比对',
     'correspondence': '正文引用 — 文献列表对应', 'duplicates': '重复条目检测',
     'timeline': '时间线与预印本检查', 'cross_checks': '列表内部一致性交叉检测',
@@ -1709,7 +1826,9 @@ def _check_total(data, check):
 def _required_dispositions(data, check):
     """Return IDs needing explicit decisions in this check, including cleared alarms."""
     issues = []
-    if check == 'duplicates':
+    if check in ('integrity', 'format'):
+        issues = data.get('integrity' if check == 'integrity' else 'format_flags', [])
+    elif check == 'duplicates':
         issues = data.get('duplicates', [])
     elif check == 'timeline':
         issues = data.get('timeline', []) + data.get('preprints', [])
@@ -1802,7 +1921,7 @@ def _validate_verdicts(entries, verification, verdicts,
         check = verdict_check(v)
         if category not in ("bibliography", "correspondence", "appropriateness", "format") or check not in CHECK_TITLES:
             errors.append(f"{vid}: 未知 category/check")
-        allowed = {"bibliography": {"existence", "metadata", "duplicates", "timeline", "cross_checks"},
+        allowed = {"bibliography": {"existence", "metadata", "duplicates", "timeline", "cross_checks", "integrity"},
                    "correspondence": {"correspondence"}, "appropriateness": {"appropriateness"}, "format": {"format"}}
         if check not in allowed.get(category, set()):
             errors.append(f"{vid}: category 与 check 不一致")
@@ -2342,6 +2461,7 @@ def main():
                     "--verify-doi 模式下传 *_refcheck_*.json / 论文文件")
     ap.add_argument("--offline", action="store_true",
                     help="只用本地缓存，不访问网络")
+    ap.add_argument("--apa", action="store_true", help="增加 APA 书目格式筛查")
     ap.add_argument("--delay", type=float, default=0.15,
                     help="API 请求间隔秒数（礼貌限速）")
     ap.add_argument("--open-draft", action="store_true",
@@ -2386,11 +2506,16 @@ def main():
 
     print(f"[2/5] 解析 {len(raw_entries)} 条文献条目")
     entries = [parse_entry(r, i + 1) for i, r in enumerate(raw_entries)]
+    style_runs = {p["text"].rstrip("."): p["italics"] for p in paragraphs[ref_idx+1:]
+                  if not p.get("extra") and "italics" in p}
+    for e in entries:
+        if e["raw"] in style_runs:
+            e["italics"] = style_runs[e["raw"]]
     n_bad = sum(1 for e in entries if not e["parse_ok"])
     if n_bad:
         print(f"      ⚠️ {n_bad} 条解析可疑（会在报告中标注，Claude 层兜底）")
 
-    body = paragraphs[:ref_idx] if ref_idx else paragraphs
+    body = body_paragraphs(paragraphs, ref_idx)
     print("[3/5] 提取正文引用标记")
     citations = extract_citations(body)
     n_a = sum(1 for c in citations if c["triage"] == "A")
@@ -2428,6 +2553,16 @@ def main():
              "ordering": check_ordering(entries),
              "title_artifacts": check_title_artifacts(entries)}
 
+    integrity = []
+    for e in entries:
+        result = results[e["id"]]
+        record = result.get("record") or {}
+        extra = result.get("publication_record") or {}
+        notices = record.get("notices", []) + extra.get("notices", [])
+        direct = record.get("_source") == "crossref-doi" and result.get("doi_status") == "verified"
+        if notices or not (direct or extra) or result.get("cache_stale"):
+            integrity.append(dict(id=e["id"], notices=notices,
+                                  issue="有出版更新线索，核实方向和影响" if notices else "未取得当前 DOI 直查记录，待补查出版状态"))
     today = datetime.date.today().strftime("%Y%m%d")
     stem = os.path.splitext(os.path.basename(args.paper))[0]
     outdir = args.outdir or os.path.dirname(os.path.abspath(args.paper))
@@ -2448,6 +2583,9 @@ def main():
                   "report": report_path,
                   "checked_at": datetime.datetime.now().isoformat()},
         "entries": entries,
+        "tool_version": __version__,
+        "integrity": integrity,
+        "format_flags": apa_flags(entries) if args.apa else [],
         "citations": citations,
         "verification": results,
         "correspondence": {

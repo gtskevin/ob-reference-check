@@ -98,3 +98,62 @@ class Matching(unittest.TestCase):
             [dict(id='C1',ref_id='R1',category='appropriateness',final_status='ok',evidence='as reported')])
         self.assertIn('A 类待覆盖 0',html)
         self.assertNotIn('自动初筛底稿',html)
+
+
+class Documents(unittest.TestCase):
+    def test_zh(self):
+        for text in ['已有研究（张三、李四，2020）。','张三和李四（2020）认为。']:
+            self.assertEqual(cites(text)[0]['authors'],['张三','李四'])
+        self.assertEqual(cites('张三等（2020）指出。')[0]['authors'],['张三'])
+        self.assertEqual(cites('有研究（Li & Chen，2020）。')[0]['authors'],['Li','Chen'])
+
+    def test_zh_reference(self):
+        e = r.parse_entry('张三, 李四. (2020). 领导支持与建言. 心理学报, 52(1), 11–20.',1)
+        self.assertTrue(e['parse_ok'])
+        self.assertEqual((e['authors'],e['venue'],e['title']),(['张三','李四'],'心理学报','领导支持与建言'))
+
+    def test_article_number(self):
+        e = r.parse_entry('Li, J. (2020). Employee voice. Test Journal, 21, 105031.',1)
+        self.assertEqual((e['volume'],e['article_number'],e['venue']),('21','105031','Test Journal'))
+        self.assertIn('article_number',[x['field'] for x in r._compare_metadata(e,dict(e,article_number='105032'))])
+
+    def test_table_notes(self):
+        from docx import Document
+        from zipfile import ZipFile
+        with tempfile.TemporaryDirectory() as d:
+            doc = Document()
+            doc.add_heading('References',1)
+            doc.add_paragraph(entry()['raw'])
+            doc.add_table(rows=1,cols=1).cell(0,0).text='Adapted from Li and Chen (2020).'
+            path = Path(d)/'paper.docx'
+            doc.save(path)
+            with ZipFile(path,'a') as z:
+                z.writestr('word/footnotes.xml','<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:footnote w:id="1"><w:p><w:r><w:t>See also (Yao, 2021).</w:t></w:r></w:p></w:footnote></w:footnotes>')
+            ps = r.parse_document(path)
+            es, idx = r.split_references(ps)
+            self.assertEqual(len(es),1)
+            cs = r.extract_citations(r.body_paragraphs(ps,idx))
+            self.assertEqual([c['year'] for c in cs],['2020','2021'])
+            self.assertIn('表',cs[0]['locator'])
+            self.assertIn('脚注',cs[1]['locator'])
+
+    def test_fixture_parity(self):
+        for ext in ['md','docx','pdf']:
+            ps = r.parse_document(Path(__file__).parent/'fixtures'/('test_paper.'+ext))
+            raw, idx = r.split_references(ps)
+            es = [r.parse_entry(s,i) for i,s in enumerate(raw,1)]
+            cs = r.extract_citations(r.body_paragraphs(ps,idx))
+            corr = r.check_correspondence(es,cs)
+            self.assertEqual((len(es),len(cs)),(10,14))
+            self.assertEqual([c['authors'] for c in corr['cited_but_missing_in_list']],[['Pop']])
+            self.assertFalse(corr['ambiguous_citations'])
+
+    def test_updates_direction(self):
+        notices = r.publication_signals({'updated-by':[{'type':'retraction','DOI':'10.1000/a'}],
+                                         'update-to':[{'type':'correction','DOI':'10.1000/b'}]})
+        self.assertEqual([(i['direction'],i['type']) for i in notices],
+                         [('updated-by','retraction'),('update-to','correction')])
+
+    def test_apa(self):
+        e = dict(entry(), raw=entry()['raw'].replace('https://doi.org/', 'doi: '))
+        self.assertTrue(r.apa_flags([e]))
