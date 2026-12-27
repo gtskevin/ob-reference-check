@@ -7,65 +7,34 @@ English · **[中文](README.md)**
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg?style=for-the-badge)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-blue.svg?style=for-the-badge)](ob-reference-check/scripts/requirements.txt)
 [![Formats](https://img.shields.io/badge/Supports-.docx%20%2F%20.pdf%20%2F%20.md-orange.svg?style=for-the-badge)](#-quick-start)
-[![Free APIs](https://img.shields.io/badge/Data%20sources-free%2C%20no%20signup-brightgreen.svg?style=for-the-badge)](#-faq)
 
 </div>
 
-> [!NOTE]
-> **Who is this for?** You write papers with AI assistance (who doesn't now), and before submission you need certainty that your reference list contains no fabricated citations, metadata errors, or misused sources. Manually checking a hundred references takes a full day and is easy to skip. **ob-reference-check has your AI assistant do it systematically** — 8 categories of checks, cross-validated against three academic databases, ending with a short list of exactly what to fix.
+# ob-reference-check 2.0.0
 
----
+Check author–year references before submission or during revision. The script screens the manuscript. The reviewer checks the evidence for each claim and records proposed edits, unresolved items and gaps in coverage.
 
-## 🚨 Why you need this
-
-AI writing tools hallucinate references that **look completely real** — plausible authors, year, journal, volume, pages. Everything except an actual paper. Once this reaches a journal:
-
-- **Desk rejection** — reviewers spot it with one search
-- **Academic integrity risk** — researchers have been dismissed over AI-fabricated references
-
-And even when references are real, there may be wrong page numbers, misspelled journal names, in-text citations missing from the list, or sources that don't actually support your claims. **Manual checking is slow, exhausting, and precisely the step people skip.**
-
-## ✨ Highlights
-
-|     | Capability                         | What it means for you                                                                                                                                            |
-| --- | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 🔍  | **8 categories in one pass**       | Existence, metadata, text–list correspondence, duplicates, timeline, preprints, cross-consistency, citation appropriateness — [see the full list below](#checks) |
-| 🧠  | **Fabricated-reference detection** | Every entry cross-checked against OpenAlex / Crossref / Semantic Scholar — fake citations have nowhere to hide                                                   |
-| ⚖️  | **Appropriateness deep-dive**      | Not just "does it exist" — compares each source's abstract against what you claim, because a real paper that doesn't support your point is equally dangerous     |
-| 📄  | **Reads your manuscript directly** | .docx / .pdf / .md — parses the reference list and in-text citations, no format conversion needed                                                                |
-| 🈵  | **Free, no signup**                | Runs entirely on public academic APIs; no API keys required                                                                                                      |
-| 📋  | **Action-oriented report**         | The final report tells you exactly which entries to fix and how; everything else is confirmed clean at a glance                                                  |
-
-## 🔍 What exactly gets checked: the 8 categories
+[Changes in 2.0](CHANGELOG.md) · [Review workflow and JSON fields](ob-reference-check/SKILL.md) · [Sample manuscript](tests/fixtures/test_paper.md)
 
 <a id="checks"></a>
 
-Every category is designed around the risk it intercepts. Categories 1–6 run automatically in the script (free, zero tokens); 7–8 are the AI layer's judgment:
+## Nine review dimensions
 
-| #   | Category                     | What it checks                                                                                                                            | What it intercepts                                                                          |
-| --- | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| 1   | **Existence**                | Every entry cross-checked against OpenAlex / Crossref / Semantic Scholar; misses get a second pass (publisher page) before any conclusion | **AI-fabricated references** — plausible authors, year, journal, pages… and no actual paper |
-| 2   | **Metadata field-by-field**  | Authors, year, journal, volume, issue, pages, DOI compared against database records                                                       | Wrong page ranges, misspelled journal names (Review vs Reviews), year mismatches            |
-| 3   | **Text–list correspondence** | Forward: cited in text but missing from the list; reverse: listed but never cited                                                         | Cited a paper while drafting a new paragraph, forgot to add it to the list                  |
-| 4   | **Duplicates**               | The same reference appearing twice                                                                                                        | Duplicates pasted in while reusing paragraphs                                               |
-| 5   | **Timeline & preprints**     | Publication year later than the current year (impossible); preprint citations where a published version may exist                         | AI hallucinations often "invent" future years; preprints reviewers ask you to update        |
-| 6   | **Within-list cross-checks** | Two entries with swapped DOIs; same-author ordering and missing a/b suffixes; leftover numbering in titles                                | A swapped DOI silently points to someone else's paper; ordering costs style points          |
-| 7   | **Appropriateness**          | Hypothesis-bearing citations checked one by one: does the abstract support the claim, same direction, same constructs                     | **A real paper that doesn't support your point** — you say positive, it found negative      |
-| 8   | **Format consistency**       | et al. usage, `&` vs `and`, year parentheses, volume italics, page-range symbols, journal abbreviations                                   | Only internal inconsistencies — it doesn't push any particular style guide                  |
+| Check | What to look for |
+| --- | --- |
+| Existence | Confirm candidate works and investigate unmatched entries using the publisher’s record. |
+| Metadata | Compare author order, title, year, journal, volume, issue, pages, article number and DOI. A record with only the first page leaves the end page unverified. |
+| Correspondence | Check missing, unused and ambiguous references, including coauthors and a/b suffixes. |
+| Duplicates | Inspect repeated titles and DOIs. |
+| Timeline and preprints | Check scheduled issues, online-first dates and published versions. |
+| Internal consistency | Review overlapping page ranges, swapped DOIs, ordering and stray numbering. |
+| Claim support | Check each use against the source, especially constructs, scales, methods, direction, causality and level of analysis. |
+| Formatting | Check internal consistency. Use `--apa` for additional style hints. |
+| Publication status | Investigate retractions, corrections and expressions of concern. Read the notice to determine which findings it affects. |
 
-> 📖 **Why "no match" ≠ "fabricated"?** A lookup can miss because of indexing lag (papers < 3 months old) or online-first versions. The script only reports "not matched"; only after the AI's second pass still fails does the report say "could not be verified" — it will never call a reference fabricated for you, but it will never silently skip one either.
-
-## 📊 What the report looks like
-
-After one run you get a self-contained HTML report (this example is from the built-in test paper, [which you can run yourself](#manual-run)):
-
-<img src="assets/report-demo.png" alt="Sample final report: summary cards, 8-category scope grid, must-fix issue cards" width="800">
-
-The summary cards tell you at a glance: **3 must-fix / 0 needs-review / 0 formatting / 8 confirmed clean**. The example shows one of each classic problem: a fabricated (AI-hallucinated) citation, a wrong page range, and an in-text citation missing from the reference list. Each issue comes with evidence (what the database says vs. what your paper says) and a concrete fix, plus one-click DOI and Google Scholar links for your own verification.
+The [earlier report example](assets/report-demo.png) illustrates the layout. In 2.0, expand the citation evidence section to see reviewed sources and locations. Report labels are in Chinese.
 
 ## 🚀 Quick Start
-
-> ⏱️ **One-minute install, one sentence to start**
 
 **Option 1: Tell your AI assistant (easiest)**
 
@@ -98,121 +67,27 @@ cp -r ob-reference-check/ob-reference-check ~/.codex/skills/
 
 <a id="manual-run"></a>
 
-**No AI assistant?** The script covers the mechanical checks (6 of the 8 categories) on its own; all you need is Python 3.9+:
+## Run the checker locally
+
+Use Python 3.9+ in the cloned repository. The first command runs a sample without network requests. The second compares a revision with a previous screening and a response letter. Replace the example paths with your files.
 
 ```bash
-cd ob-reference-check
-python3 -m venv .venv && .venv/bin/pip install -r ob-reference-check/scripts/requirements.txt
-.venv/bin/python ob-reference-check/scripts/refcheck.py your-paper.docx   # also .pdf / .md
+python3 -m venv .venv
+.venv/bin/python -m pip install -r ob-reference-check/scripts/requirements.txt
+.venv/bin/python ob-reference-check/scripts/refcheck.py tests/fixtures/test_paper.md --offline --outdir review/demo
+.venv/bin/python ob-reference-check/scripts/refcheck.py revised.docx --previous previous.json --response-letter reply.docx --apa --outdir review/round2
 ```
 
-Outputs (next to your paper): `your-paper_refcheck_YYYYMMDD.html` (screening draft) and `.json` (structured data). The appropriateness deep-dive and format-consistency review need the AI layer — that's exactly the value of installing it as a skill. To preview the flow, run the built-in test paper `tests/fixtures/test_paper.md`.
+Use a fresh output directory for each run. The JSON and HTML files are screening drafts. The reviewer should check added or changed citations first. A citation used only in a response letter may be intentional. The comparison never carries forward a support judgment automatically.
 
-**Once installed, tell your AI assistant:**
+## Coverage and privacy
 
-> "Check the references in my paper: my-paper.docx"
+- Accepts DOCX, text PDFs, Markdown and plain text. Check author boundaries, PDF line breaks, text boxes, tracked changes and inherited formatting manually. Scanned PDFs need OCR.
+- Online lookups can send titles, DOI identifiers or individual bibliography strings to Crossref, OpenAlex and, if configured, Semantic Scholar. Service limits and coverage vary. Use `--offline` for local cache access only. Treat local reports as manuscript material.
+- No match leaves a work unresolved. An empty notice list cannot rule out a correction. Review methods, measures and quotations in the original text whenever the abstract is insufficient.
 
-The AI runs the full check and opens the report — no code required. The report language follows the language you ask in.
+## Upgrade from 1.x
 
-## ⚙️ How it works
+Update the entire skill after preserving local changes. Rescreen in a new directory and generate a fresh review template with `--prepare-final`. The [workflow](ob-reference-check/SKILL.md) explains evidence fields and version binding. To check the upstream version immediately, run `python3 ob-reference-check/scripts/check_update.py --force`.
 
-Core design: **mechanical checks go to a script (zero tokens, reproducible, free); the AI only makes the judgments machines can't.**
-
-```
-Your paper (.docx/.pdf/.md)
-   │
-   ▼
-① Script screening (free, zero tokens)
-   Parse reference list + in-text citations
-   ├─ Existence: each entry looked up across OpenAlex / Crossref / Semantic Scholar
-   ├─ Metadata: authors/year/journal/volume/pages/DOI compared field by field
-   ├─ Correspondence: in-text citations ↔ list entries, both directions
-   ├─ Duplicates / timeline anomalies / preprint versions
-   └─ Within-list cross-checks: swapped DOIs, author ordering, leftover numbering
-   │
-   ▼
-② AI review and deep-dive
-   ├─ Second pass on anomalies: "no match" ≠ "doesn't exist" — the AI checks publisher pages before concluding
-   ├─ Appropriateness: compares what you claim vs. what the source's abstract actually studied
-   │   A/B/C triage — hypothesis-bearing citations get deep checks, passing mentions get light checks
-   └─ Format consistency: et al. usage, &/and, journal abbreviations, internal uniformity
-   │
-   ▼
-③ Final report (HTML)
-   N must-fix entries (with evidence + suggestion) / needs review / formatting / rest confirmed
-```
-
-Details worth knowing:
-
-- **Evidence required**: every conclusion in the report carries a verdict + evidence + concrete fix. When unsure, it flags "needs your review" rather than guessing — a missed problem costs far more than a false alarm
-- **Rotated sources spread quotas**: for a 100-reference paper, free API quotas are spread across three databases; a rate-limited source trips a breaker and the others take over
-- **Global cache**: `~/.reference_check/cache/` — re-checking a revised draft hits cache instantly
-- **Verdict memory**: your confirmed conclusions are stored per DOI and reused the next time you check the same references
-
-## 🤔 Compared to alternatives
-
-|                                    | Manual checking                  | Asking ChatGPT directly                                     | ob-reference-check                                             |
-| ---------------------------------- | -------------------------------- | ----------------------------------------------------------- | -------------------------------------------------------------- |
-| Fake references                    | Works, but hours for 100 entries | ❌ answers from "memory" — the very thing that hallucinates | ✅ live three-source database lookup                           |
-| Metadata comparison                | Fatigue leads to misses          | ❌ unreliable without live lookup                           | ✅ automatic field-by-field comparison                         |
-| Does the source support the claim? | ✅ requires reading the paper    | Partial, no systematic flow                                 | ⚠️ abstract-level comparison (see [limitations](#limitations)) |
-| Text–list correspondence           | ✅ tedious                       | ❌ misses things in long text                               | ✅ automatic bidirectional matching                            |
-| Cost                               | A full day of yours              | Subscription                                                | Subscription + free academic APIs                              |
-| Reproducibility                    | Varies by person                 | Different every time                                        | ✅ script screening is fully reproducible                      |
-
-> Honest note: this tool **does not replace reading the source papers yourself**. Appropriateness judgments are abstract-level; entries flagged "needs review" deserve a human read. What it does is pinpoint exactly where your time is best spent.
-
-<a id="limitations"></a>
-
-## ⚠️ Known limitations
-
-- Entry parsing covers author-year styles (APA / Harvard etc.); entries that fail parsing are handled by the AI layer or flagged for manual review
-- Appropriateness judgment is based on **abstracts**, not full texts
-- Very recent publications (< 3 months) may not be indexed yet — the report says "could not verify" rather than "fabricated"
-- Scanned PDFs (no text layer) fail loudly with a clear error — it will never pretend to have checked
-
-## ❓ FAQ
-
-**Does my paper get uploaded anywhere?**
-
-No. The script only sends **individual reference metadata** (title/authors/year) to public academic database APIs for lookup; your manuscript is parsed locally. The final report is a local HTML file — nothing is stored in the cloud.
-
-**Do I really not need API keys?**
-
-Correct. OpenAlex and Crossref public endpoints are free. Setting `OPENALEX_API_KEY` / `SEMANTIC_API_KEY` environment variables improves hit rate and stability, but is purely optional.
-
-**I'm not in organizational behavior — can I still use it?**
-
-Yes. The checks (existence, metadata, correspondence, format) work for any paper with a reference list. The appropriateness examples lean toward management/psychology phrasing, but the method is general.
-
-**How long / how expensive is a run?**
-
-Script screening typically finishes in minutes (depending on reference count and network) and costs zero AI tokens. The AI review stage costs tokens proportional to the number of anomalies — most references verify once and are cached, so re-checks are cheap.
-
-**The AI says a reference "could not be verified" — now what?**
-
-The report suggests a fix: usually delete or replace the citation. If you're confident the paper exists (e.g., it's very recent), click the Google Scholar link in the report to confirm manually — the report is designed so each manual re-check takes about 30 seconds.
-
-## 📄 License
-
-[MIT](LICENSE)
-
-## 🙏 Acknowledgments
-
-Data sources: [OpenAlex](https://openalex.org) · [Crossref](https://www.crossref.org) · [Semantic Scholar](https://www.semanticscholar.org)
-
-## Update checks and migration
-
-Starting with v1.4.0, invoking the skill checks the version published on GitHub; standalone checker runs also announce newer versions. Successful results are cached for 24 hours, failures for one hour. Offline runs make no update requests. Only a public version manifest is retrieved; manuscript content is never uploaded for this check.
-
-A newer version produces a notice with the installed version, latest version, and repository link. Update the whole skill through your original installation method after confirming. Installed files are never automatically overwritten. To check immediately:
-
-```bash
-python3 <skill-directory>/scripts/check_update.py --force
-```
-
-Older installations lack this code and need one manual upgrade to v1.4.0 or later before future invocations can offer update notices.
-
-v1.4.0 includes explicit review coverage, cache and citation-matching fixes, and version binding between the manuscript, screening data, and review verdicts. Unperformed checks stay visible. Future publication years can reflect scheduled issues and do not prove nonexistence. Tables, footnotes, formatting, and claim support still require appropriate source evidence.
-
-Rescreen legacy data without a source fingerprint. Create a bound empty review template with `refcheck.py --prepare-final <screening-json> --final <new-final-json>`, then recheck and migrate applicable verdicts. Do not add fingerprints merely to bypass review.
+[MIT license](LICENSE)

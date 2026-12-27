@@ -37,7 +37,7 @@
   <!-- accent pills -->
   <rect class="pill-bg" x="232" y="136" width="110" height="26" rx="13" fill="#1e293b"/>
   <text x="287" y="153" text-anchor="middle" font-family="monospace" font-size="12" class="pill-text" fill="#60a5fa">
-    8 类检查
+    9 类检查
   </text>
   <rect class="pill-bg" x="352" y="136" width="120" height="26" rx="13" fill="#1e293b"/>
   <text x="412" y="153" text-anchor="middle" font-family="monospace" font-size="12" class="pill-text" fill="#60a5fa">
@@ -45,6 +45,6 @@
   </text>
   <rect class="pill-bg" x="482" y="136" width="90" height="26" rx="13" fill="#1e293b"/>
   <text x="527" y="153" text-anchor="middle" font-family="monospace" font-size="12" class="pill-text" fill="#60a5fa">
-    免费 API
+    DOI 核验
   </text>
 </svg>
